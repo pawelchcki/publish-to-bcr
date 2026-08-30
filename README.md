@@ -78,7 +78,11 @@ jobs:
       publish_token: ${{ secrets.BCR_PUBLISH_TOKEN }}
 ```
 
-### 3. Create a Personal Access Token
+### 3. Configure publishing credentials
+
+Choose either a classic personal access token or a GitHub App installation. Do not configure both.
+
+#### Personal Access Token
 
 Create a "Classic" PAT, see [documentation](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-personal-access-token-classic)
 
@@ -97,6 +101,26 @@ It requires "workflow" and "repo" permissions. The PAT is used to push a branch 
 Save the token as `BCR_PUBLISH_TOKEN` in your repository or org, under _Settings > Secrets and variables > Actions_.
 Alternatively, create a GitHub Actions deployment [environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) and save the secret there, then set the name of the environment
 in the `environment` input of the reusable workflow.
+
+#### GitHub App
+
+Create a private GitHub App with `Contents: write` and `Pull requests: write`, then install it on the registry fork. Store its client ID and private key as Actions secrets and pass the installation scope to the reusable workflow:
+
+```yaml
+jobs:
+  publish:
+    uses: bazel-contrib/publish-to-bcr/.github/workflows/publish.yaml@[version]
+    with:
+      tag_name: ${{ inputs.tag_name }}
+      registry_fork: my-org/bazel-central-registry
+      publish_app_owner: my-org
+      publish_app_repositories: bazel-central-registry
+    secrets:
+      publish_app_client_id: ${{ secrets.BCR_PUBLISHER_APP_CLIENT_ID }}
+      publish_app_private_key: ${{ secrets.BCR_PUBLISHER_APP_PRIVATE_KEY }}
+```
+
+The workflow exchanges those long-lived App credentials for an installation token that expires after one hour. The App does not need webhook events for publishing.
 
 ### 4. Consider whether to open the PR as a draft
 
@@ -172,4 +196,3 @@ The workflow will _not_ finalize the release—it must be published manually or 
 ```
 
 The publish workflow downloads artifacts produced by the reusable release workflow by default. If the release and publish jobs do _not_ run in the same workflow run, set `release_artifacts_run_id` to the ID of the run where the release ran (see workflow [docs](./.github/workflows/publish.yaml)).
-

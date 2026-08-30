@@ -11,10 +11,9 @@
 #   attestations: write    # Needed to attest provenance
 #   contents: write        # Needed to upload release files
 #
-# The workflow additionally requires a Classic Personal Access Token (PAT) to be supplied in the `publish_token`
-# input. The PAT is necessary to push to your BCR fork as well as to open up a pull request against a registry.
-# At the moment, fine-grained PATs are not supported because they cannot open pull requests against public
-# repositories, although this is on GitHub's roadmap: https://github.com/github/roadmap/issues/600.
+# The workflow requires either a Classic Personal Access Token (PAT) in `publish_token` or
+# GitHub App credentials in `publish_app_client_id` and `publish_app_private_key`. The
+# resulting token pushes to the BCR fork and opens a pull request against the registry.
 #
 # The module repository must contain a .bcr folder containing Publish to BCR templates.
 # See https://github.com/bazel-contrib/publish-to-bcr/tree/main/templates.
@@ -47,6 +46,14 @@ on:
       registry_fork:
         required: true
         description: The Bazel registry fork to push to when opening up a pull request, e.g. "mycompany/bazel-central-registry"
+        type: string
+      publish_app_owner:
+        description: Owner of the GitHub App installation used for publishing.
+        type: string
+      publish_app_repositories:
+        description: |
+          New-line separated repositories to grant to the short-lived GitHub App token.
+          Required when GitHub App credentials are supplied.
         type: string
       registry:
         description: The Bazel registry to open up a pull request against. Defaults to the Bazel Central Registry.
@@ -166,10 +173,16 @@ on:
         type: string
     secrets:
       publish_token:
-        required: true
+        required: false
         description: |
           A Personal Access Token (PAT) used for pushing to a registry fork and opening up a pull request.
           If a deployment environment is used, the secret will be referenced from the environment.
+      publish_app_client_id:
+        required: false
+        description: Client ID of the GitHub App used to mint a short-lived publishing token.
+      publish_app_private_key:
+        required: false
+        description: Private key of the GitHub App used to mint a short-lived publishing token.
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -179,7 +192,36 @@ jobs:
       REGISTRY: ${{ inputs.registry }}
       REGISTRY_FORK: ${{ inputs.registry_fork }}
       TAG_NAME: ${{ inputs.tag_name }}
+      PUBLISH_APP_CLIENT_ID: ${{ secrets.publish_app_client_id }}
     steps:
+    - name: Validate publisher credentials
+      env:
+        PUBLISH_TOKEN: ${{ secrets.publish_token }}
+        PUBLISH_APP_PRIVATE_KEY: ${{ secrets.publish_app_private_key }}
+        PUBLISH_APP_OWNER: ${{ inputs.publish_app_owner }}
+        PUBLISH_APP_REPOSITORIES: ${{ inputs.publish_app_repositories }}
+      run: |
+        set -o errexit -o nounset -o pipefail
+
+        if [[ -n "${PUBLISH_TOKEN}" && -n "${PUBLISH_APP_CLIENT_ID}" ]]; then
+          echo "Configure either publish_token or GitHub App credentials, not both." >&2
+          exit 1
+        fi
+        if [[ -z "${PUBLISH_TOKEN}" && ( -z "${PUBLISH_APP_CLIENT_ID}" || -z "${PUBLISH_APP_PRIVATE_KEY}" || -z "${PUBLISH_APP_OWNER}" || -z "${PUBLISH_APP_REPOSITORIES}" ) ]]; then
+          echo "Configure publish_token or complete GitHub App credentials and installation scope." >&2
+          exit 1
+        fi
+
+    - name: Create publisher GitHub App token
+      id: publisher-app-token
+      if: ${{ env.PUBLISH_APP_CLIENT_ID != '' }}
+      uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+      with:
+        client-id: ${{ secrets.publish_app_client_id }}
+        private-key: ${{ secrets.publish_app_private_key }}
+        owner: ${{ inputs.publish_app_owner }}
+        repositories: ${{ inputs.publish_app_repositories }}
+
     - name: Checkout the module repository
       uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       with:
@@ -370,11 +412,12 @@ jobs:
         AUTHOR_EMAIL: ${{ inputs.author_email }}
         COMMITTER_NAME: ${{ inputs.committer_name }}
         COMMITTER_EMAIL: ${{ inputs.committer_email }}
+        PUBLISH_TOKEN: ${{ secrets.publish_token || steps.publisher-app-token.outputs.token }}
       run: |
         set -o errexit -o nounset -o pipefail
 
         # Use an authorized remote url to push to the fork
-        git remote add authed-fork https://x-access-token:${{ secrets.publish_token }}@github.com/${REGISTRY_FORK}.git
+        git remote add authed-fork https://x-access-token:${PUBLISH_TOKEN}@github.com/${REGISTRY_FORK}.git
 
         BRANCH="${{ steps.create-final-entry.outputs.module-names }}-${TAG_NAME}"
         git checkout -b "${BRANCH}"
@@ -408,6 +451,7 @@ jobs:
       if: ${{ inputs.open_pull_request }}
       env:
         DRAFT: ${{ inputs.draft }}
+        PUBLISH_TOKEN: ${{ secrets.publish_token || steps.publisher-app-token.outputs.token }}
       working-directory: bazel-central-registry
       run: |
         set -o errexit -o nounset -o pipefail
@@ -437,7 +481,7 @@ jobs:
           --write-out "%{http_code}" \
           --request POST \
           --header "Accept: application/vnd.github+json" \
-          --header "Authorization: Bearer ${{ secrets.publish_token }}" \
+          --header "Authorization: Bearer ${PUBLISH_TOKEN}" \
           --header "X-GitHub-Api-Version: 2022-11-28" \
           https://api.github.com/repos/${REGISTRY}/pulls \
           --data "${REQUEST_BODY}"
